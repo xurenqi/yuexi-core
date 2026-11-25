@@ -102,6 +102,7 @@ async function bridge(request, db, path) {
   if (!await authenticateBridge(request, text)) return new Response(null, {status: 403});
   const now = Date.now();
   if (path === "/bridge/poll") {
+    await db.prepare("INSERT INTO bridge_health (id,last_poll) VALUES (1,?) ON CONFLICT(id) DO UPDATE SET last_poll=excluded.last_poll").bind(now).run();
     await db.prepare("DELETE FROM requests WHERE submitted < ?").bind(now - requestWindow).run();
     const job = await db.prepare(`
       UPDATE requests SET state='leased' WHERE id=(
@@ -155,9 +156,65 @@ async function readJson(request) {
   }
 }
 
+function timeLabel(value) {
+  if (!value) return "暂无记录";
+  return new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Singapore", dateStyle: "medium", timeStyle: "medium", hour12: false
+  }).format(value) + "（UTC+8）";
+}
+
+async function statusPage(request, db) {
+  if (!request.headers.get("oai-authenticated-user-id")) return new Response(null, {status: 403});
+  const owner = request.headers.get("oai-authenticated-user-id");
+  let bridge, probe;
+  try {
+    const results = await db.batch([
+      db.prepare("SELECT last_poll FROM bridge_health WHERE id=1"),
+      db.prepare("SELECT submitted,state FROM requests WHERE owner=? AND operation='yuexi_status' AND state IN ('done','failed','expired') ORDER BY submitted DESC LIMIT 1").bind(owner)
+    ]);
+    bridge = results[0].results[0];
+    probe = results[1].results[0];
+  } catch {
+    return renderStatus(["状态暂不可用", "无法读取状态记录。"], ["状态暂不可用", "无法读取心跳记录。"], 503);
+  }
+  const connected = bridge && Date.now() - bridge.last_poll < 30000;
+  const recent = probe && Date.now() - probe.submitted < 60000;
+  const coreState = recent && probe.state === "done" ? "在线"
+    : recent && probe.state === "failed" ? "最近探测失败" : "当前在线状态未确认";
+  const bridgeState = connected ? "已连接" : "未连接";
+  const probeText = probe ? "最近探测 " + timeLabel(probe.submitted) : "暂无通过桥接完成的探测。";
+  return renderStatus([coreState, probeText], [bridgeState, "最近签名心跳 " + timeLabel(bridge?.last_poll)]);
+}
+
+function renderStatus(core, bridge, status = 200) {
+  const cards = [
+    ["月汐核心", ...core],
+    ["腾讯云桥接", ...bridge],
+    ["MCP 连接", "私有端点已发布", "提供 yuexi_chat 和 yuexi_status。客户端连接及端到端调用尚待验证。"]
+  ].map(([label, state, detail]) => `<section><h2>${label}</h2><p class="state">${state}</p><p>${detail}</p></section>`).join("");
+  return new Response(`<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>月汐 · 私有状态</title><style>
+:root{color-scheme:dark;font:16px/1.6 system-ui,sans-serif;background:#111622;color:#eef2fa}
+body{margin:0}main{max-width:56rem;margin:auto;padding:clamp(1.5rem,7vw,5rem) 1.25rem}
+h1{font-size:clamp(2rem,6vw,3.25rem);margin:0 0 1.5rem}
+section{background:#1a2334;border:1px solid #394762;border-radius:.7rem;padding:1.15rem}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:1rem}
+h2,p{margin:0}h2{font-size:1rem;color:#b8c8e4}p{color:#cbd5e6}.state{font-size:1.22rem;font-weight:700;color:#f5f7ff;margin:.35rem 0}
+</style></head><body><main><h1>月汐私有状态</h1><div class="grid">${cards}</div></main></body></html>`, {
+    status, headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "private, no-store",
+      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'",
+      "x-content-type-options": "nosniff"
+    }
+  });
+}
+
 export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
+    if (path === "/" && request.method === "GET") return statusPage(request, env.DB);
     if (request.method !== "POST") return new Response(null, {status: 404});
     try {
       if (path === "/bridge/poll" || path === "/bridge/result") return await bridge(request, env.DB, path);
@@ -182,4 +239,5 @@ export default {
     }
   }
 };
+
 

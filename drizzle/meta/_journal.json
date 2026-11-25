@@ -1,1 +1,20 @@
-{"version":"7","dialect":"sqlite","entries":[{"idx":0,"version":"6","when":1795620000000,"tag":"0000_requests","breakpoints":true}]}
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1795620000000,
+      "tag": "0000_requests",
+      "breakpoints": true
+    },
+    {
+      "when": 1795627200000,
+      "breakpoints": true,
+      "idx": 1,
+      "tag": "0001_bridge_health",
+      "version": "6"
+    }
+  ]
+}
